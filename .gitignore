@@ -1,0 +1,7 @@
+__pycache__/
+.venv/
+dataset/
+runs/
+outputs/
+*.pt
+/demo.mp4

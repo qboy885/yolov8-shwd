@@ -1,0 +1,4 @@
+# 先装 README 里的 cu128 版 torch 和 torchvision。
+ultralytics==8.4.208
+opencv-python==4.12.0.88
+Pillow>=10
