@@ -1,0 +1,164 @@
+<!doctype html>
+<html lang="zh-CN">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>安全帽视频复核</title>
+<style>
+:root{--ink:#182822;--muted:#4e645b;--line:#d7ded5;--green:#1d593e;--paper:#f7f8f1;--amber:#9b561c}
+*{box-sizing:border-box}body{margin:0;background:var(--paper);color:var(--ink);font:15px/1.6 "Segoe UI","Microsoft YaHei",sans-serif}
+main{max-width:1230px;margin:auto;padding:clamp(20px,5vw,65px) 22px}h1{font-size:clamp(29px,5vw,50px);letter-spacing:-.05em;line-height:1.15;margin:0}
+h2{font-size:21px;margin:0}p{margin:.5em 0;color:var(--muted)}small{color:var(--muted)}
+header{padding-bottom:18px;border-bottom:1px solid var(--line)}.counts{display:flex;flex-wrap:wrap;gap:12px 30px;margin:16px 0 12px}
+.counts span{font-variant-numeric:tabular-nums}.layout{display:grid;grid-template-columns:minmax(250px,1fr) minmax(0,2.2fr);gap:22px}
+aside,section{min-width:0}.tools{display:flex;align-items:center;flex-wrap:wrap;gap:10px;margin:10px 0 14px}
+button,select{font:inherit;border-radius:4px;border:1px solid #9eafa0;color:inherit;background:white;padding:7px 10px}
+button{cursor:pointer}button[disabled]{opacity:.55;cursor:default}button.primary{background:var(--green);border-color:var(--green);color:white}
+.views{display:flex;flex-wrap:wrap;gap:8px;margin:16px 0 24px}.views button[aria-pressed=true]{background:var(--green);border-color:var(--green);color:#fff}
+button:focus-visible,select:focus-visible,textarea:focus-visible{outline:2px solid #9b561c;outline-offset:2px}
+#list{display:grid;gap:7px;max-height:62vh;overflow:auto;padding-right:5px}.entry{display:grid;text-align:left;gap:3px;padding:10px}
+.entry[aria-current=true]{border:2px solid var(--green);padding:9px;background:#e9f1e9}.entry span{color:var(--muted);font-size:13px}
+.evidence{display:grid;grid-template-columns:2fr 1fr;gap:10px;margin:12px 0}figure{margin:0;min-width:0}img{display:block;width:100%;max-height:320px;object-fit:contain;background:#16251d}
+figcaption{font-size:13px;color:var(--muted)}#detail{padding:17px;border:1px solid var(--line);background:white;border-radius:6px}
+textarea{width:100%;min-height:59px;font:inherit;padding:6px;border:1px solid #9eafa0;border-radius:4px}
+video{display:block;width:100%;max-height:360px;background:#16251d}details{margin-top:16px}summary{cursor:pointer}
+label{font-weight:600}#notice{min-height:24px}#judgement-label{color:var(--amber)}[hidden]{display:none!important}
+@media(max-width:760px){.layout{grid-template-columns:1fr}#list{max-height:220px}.evidence{grid-template-columns:minmax(0,2fr) minmax(0,1fr)}}
+</style>
+<main>
+  <header><h1>安全帽视频复核</h1><p id="source"></p></header>
+  <div class="counts" id="counts"></div>
+  <p id="outcome"></p>
+  <nav class="views" aria-label="复核报告视图">
+    <button type="button" id="view-events" aria-pressed="true">视频事件</button>
+    <button type="button" id="view-reviews" aria-pressed="false">VLM 复核记录</button>
+  </nav>
+  <div class="layout">
+    <aside>
+      <h2 id="list-title">事件列表</h2>
+      <div class="tools">
+        <label for="filter">显示</label>
+        <select id="filter"></select>
+        <button id="export">导出人工判定</button>
+      </div>
+      <div id="list"></div><p id="empty" hidden>没有匹配的事件。</p>
+    </aside>
+    <section>
+      <div id="detail" hidden>
+        <h2 id="event-title"></h2>
+        <p id="yolo"></p><p id="vlm"></p>
+        <div class="evidence">
+          <figure><img id="context" alt="带目标白框的上下文图"><figcaption>原帧上下文</figcaption></figure>
+          <figure><img id="head" alt="检测框对应的候选区域"><figcaption>候选区域裁剪</figcaption></figure>
+        </div>
+        <div class="tools">
+          <label id="judgement-label" for="judgement">人工判定</label>
+          <select id="judgement"><option value="">待判定</option><option value="helmet">戴帽</option><option value="no_helmet">未戴帽</option><option value="not_head">非头部（误检）</option><option value="uncertain">无法判断</option></select>
+          <button id="save" class="primary">记录判定</button>
+          <button id="seek">跳到视频位置</button>
+        </div>
+        <label for="note">备注</label><textarea id="note" maxlength="400"></textarea>
+        <p id="notice" role="status"></p>
+      </div>
+      <details id="player"><summary>原视频</summary><video id="video" controls preload="metadata" playsinline></video>
+        <p id="video-note">原视频路径变化或浏览器不支持该编码时，可按事件时间戳在本地播放器回看。</p>
+      </details>
+    </section>
+  </div>
+</main>
+<script id="report-data" type="application/json">__REPORT_DATA__</script>
+<script>
+const by=id=>document.getElementById(id);
+const report=JSON.parse(by('report-data').textContent);
+const overview=report.summary,events=report.events,reviews=report.reviews||[];
+const labels={helmet:'戴帽',no_helmet:'疑似未戴帽',not_head:'非头部（误检）',uncertain:'待人工复核'};
+const routes={yolo:'YOLO 直出',vlm:'VLM 复核',vlm_cached:'沿用近期复核',vlm_error:'VLM 出错',
+  model_disabled:'模型未启用',cooldown:'等待复核间隔',budget:'调用次数已满'};
+const key='helmet-review:'+location.pathname;
+let overrides={},selected=null,view='events';
+try{overrides=JSON.parse(localStorage.getItem(key)||'{}')||{};}catch(_){}
+by('source').textContent=overview.source+' · '+(overview.model||'YOLO 与人工复核模式');
+by('video').src=overview.video_url;
+[
+  '采样 '+overview.frames_sampled+' 帧','候选 '+overview.proposals+' 个','事件 '+overview.events+' 段',
+  'VLM 调用 '+overview.calls+' 次','非头部排除 '+(overview.not_head??0)+' 个候选','复核错误 '+overview.errors+' 次'
+].forEach(x=>{const s=document.createElement('span');s.textContent=x;by('counts').append(s);});
+if(!events.length){
+  by('outcome').textContent=reviews.length?'本次未生成待办事件，可以查看逐次复核的结论和原图。':'本次未生成疑似未戴帽或需要人工确认的事件。';
+}
+function stamp(seconds){
+  const minute=Math.floor(seconds/60),r=seconds%60;
+  return String(minute).padStart(2,'0')+':'+r.toFixed(2).padStart(5,'0');
+}
+function select(event){
+  selected=event;
+  by('detail').hidden=!event;
+  if(!event)return;
+  const row=event.evidence,saved=overrides[event.id]||{};
+  const time=view==='reviews'?stamp(row.sec):stamp(event.start_sec)+' - '+stamp(event.end_sec);
+  by('event-title').textContent='轨迹 '+event.track_id+' · '+labels[event.status]+' · '+time;
+  const trigger=row.class_changed?' · 类别发生变化':row.yolo_confidence<overview.conf?' · 低置信度':'';
+  const rawLabel=row.yolo_status==='no_helmet'?'未戴帽':labels[row.yolo_status];
+  by('yolo').textContent='YOLO 初判为'+rawLabel+'，置信度 '+row.yolo_confidence+trigger+'。证据时刻 '+stamp(row.sec)+'。';
+  by('vlm').textContent=(routes[row.route]||row.route)+' · '+labels[row.status]+
+    (row.elapsed_ms===null?'':' · '+(row.elapsed_ms/1000).toFixed(2)+' 秒')+(row.reason?'。'+row.reason:'');
+  by('context').src=event.context_image;by('head').src=event.crop_image;
+  by('judgement').value=saved.label||'';by('note').value=saved.note||'';by('notice').textContent='';
+}
+function paint(){
+  const matching=(view==='reviews'?reviews:events).filter(e=>!by('filter').value||e.status===by('filter').value);
+  select(matching.find(e=>selected&&e.id===selected.id)||matching[0]||null);
+  by('empty').textContent=view==='reviews'?'没有匹配的 VLM 复核记录。':'没有匹配的视频事件。';
+  by('empty').hidden=matching.length>0;
+  by('list').replaceChildren();
+  matching.forEach(e=>{
+    const button=document.createElement('button'),headline=document.createElement('strong'),meta=document.createElement('span');
+    button.className='entry';button.type='button';button.setAttribute('aria-current',String(e===selected));
+    headline.textContent=stamp(e.start_sec)+' · '+labels[e.status];
+    const detail=view==='reviews'?routes[e.evidence.route]:e.samples+' 个采样点';
+    meta.textContent='轨迹 '+e.track_id+' · '+detail+
+      (overrides[e.id]?' · 人工判定 '+(overrides[e.id].label==='no_helmet'?'未戴帽':labels[overrides[e.id].label]):'');
+    button.append(headline,meta);button.addEventListener('click',()=>{selected=e;paint();});
+    by('list').append(button);
+  });
+}
+function showView(value){
+  const isReview=value==='reviews';
+  view=value;selected=null;
+  by('view-events').setAttribute('aria-pressed',String(!isReview));
+  by('view-reviews').setAttribute('aria-pressed',String(isReview));
+  by('list-title').textContent=isReview?'VLM 复核记录':'事件列表';
+  const statuses=isReview?['helmet','no_helmet','not_head','uncertain']:['no_helmet','uncertain'];
+  by('filter').replaceChildren(new Option('全部',''),...statuses.map(status=>new Option(labels[status],status)));
+  paint();
+}
+for(const [id,value,caption,count] of [
+  ['view-events','events','视频事件',events.length],['view-reviews','reviews','VLM 复核记录',reviews.length]
+]){
+  const button=by(id);button.textContent=caption+'（'+count+'）';
+  button.addEventListener('click',()=>showView(value));
+}
+by('filter').addEventListener('change',paint);
+by('save').addEventListener('click',()=>{
+  if(!selected||!by('judgement').value){by('notice').textContent='先选择人工判定。';return;}
+  overrides[selected.id]={label:by('judgement').value,note:by('note').value.trim()};
+  let saved=true;try{localStorage.setItem(key,JSON.stringify(overrides));}catch(_){saved=false;}
+  paint();by('notice').textContent=saved?'这条已记录，可导出。':'本页已记录，关闭页面前请导出。';
+});
+by('export').addEventListener('click',()=>{
+  const items=[...events,...reviews].filter(e=>overrides[e.id]).map(e=>({
+    [e.samples===undefined?'review_id':'event_id']:e.id,track_id:e.track_id,
+    start_sec:e.start_sec,end_sec:e.end_sec,system_status:e.status,manual:overrides[e.id]}));
+  if(!items.length){window.alert('还没有人工判定记录。');return;}
+  const url=URL.createObjectURL(new Blob([JSON.stringify({source:overview.source,items},null,2)],{type:'application/json'}));
+  const a=document.createElement('a');a.href=url;a.download='manual-reviews.json';a.click();setTimeout(()=>URL.revokeObjectURL(url),500);
+});
+by('seek').addEventListener('click',()=>{
+  if(!selected)return;by('player').open=true;
+  const video=by('video'),time=selected.evidence.sec;
+  if(video.error){by('notice').textContent='浏览器未能打开原视频。请在播放器跳到 '+stamp(time)+'。';return;}
+  if(video.readyState>0)video.currentTime=time;
+  else video.addEventListener('loadedmetadata',()=>{video.currentTime=time;},{once:true});
+});
+showView(!events.length&&reviews.length?'reviews':'events');
+</script>
+</html>
